@@ -6,7 +6,7 @@
     android:orientation="horizontal"
     android:paddingTop="4dp"
     android:paddingBottom="4dp">
-    <View
+    <ImageView
         android:id="@+id/wr_bar"
         android:layout_width="3dp"
         android:layout_height="match_parent"
