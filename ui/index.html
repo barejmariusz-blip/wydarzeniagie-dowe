@@ -672,6 +672,7 @@ function reschedule(){
   }
   const fut = list.filter(a => a.at > now).sort((a,b) => a.at - b.at).slice(0, MAX_ALARMS);
   Native.schedule(fut);
+  pushWidget();
   return fut;
 }
 const fmtOff = m => m >= 1440 ? (m/1440) + (m === 1440 ? ' dzień' : ' dni') : m >= 60 ? (m/60) + ' h' : m + ' min';
@@ -1246,14 +1247,14 @@ async function syncVIX(){
 let anaBusy = false;
 async function syncAna(force){
   const A = anaSet(), C = anaCache();
-  if (!A.on || anaBusy || BG || WIDGET) return;
+  if (!A.on || anaBusy || WIDGET) return;
   if (!force && Date.now() - C.t < A.every*MIN){
     // EUWAX zmienia się co minutę: odświeżany osobno, co minutę, w godzinach notowań (8:05–20:00)
     const hr = new Date().getHours();
     if (A.inst.includes('DAX') && hr >= 8 && hr < 21 && Date.now() - (C.euwaxT || 0) >= 55000){
       C.euwaxT = Date.now();
       try{ await syncEuwax(); delete (C.errs || {}).EUWAX; }catch(e){ (C.errs = C.errs || {}).EUWAX = String(e.message || e); }
-      save(); if (tab === 'ana') render();
+      save(); pushWidget(); if (tab === 'ana') render();
     }
     return;
   }
@@ -1261,9 +1262,9 @@ async function syncAna(force){
   const job = async (name, fn) => { try{ await fn(); }catch(e){ errs[name] = String(e.message || e); } };
   await Promise.all([job('EUWAX', syncEuwax), job('Fear & Greed', syncFG), job('VIX', syncVIX)]);
   for (const k of A.inst) await job(k, () => syncInstrument(k));
-  C.errs = errs; save(); anaBusy = false;
+  C.errs = errs; save(); anaBusy = false; pushWidget();
   if (tab === 'ana') render();
-  if (force) toast(Object.keys(errs).length ? 'Analiza: błąd ' + Object.keys(errs).join(', ') : 'Analiza zaktualizowana');
+  if (force && !BG) toast(Object.keys(errs).length ? 'Analiza: błąd ' + Object.keys(errs).join(', ') : 'Analiza zaktualizowana');
 }
 
 /* ---------- prezentacja ---------- */
@@ -1414,6 +1415,36 @@ function anaCompactHTML(){
   return h + `</div><div style="padding:0 12px 8px"><small>${C.t ? 'Analiza: ' + when(C.t) : ''}</small></div>`;
 }
 
+/* ---------- Android: widget na ekranie głównym (dane liczy strona, widget tylko je rysuje i odlicza) ---------- */
+function widgetFeed(){
+  const now = Date.now(), n = nextHigh();
+  const ev = visible().filter(e => e.allDay ? e.end > now : e.end > now - 15*MIN).slice(0, 80);
+  const st = e => { const s = srcTime(e); return s ? s.hm + ' ' + s.short : ''; };
+  const A = anaSet(), C = anaCache();
+  const ana = A.on ? {
+    t:C.t || 0,
+    euwax:C.euwax ? {v:C.euwax.v, t:C.euwax.t} : null,
+    fg:C.fg ? {s:C.fg.s, r:(FG_PL[C.fg.r] || C.fg.r || '').toLowerCase()} : null,
+    vix:C.vix && C.vix.v ? {v:C.vix.v, r:vixTxt(C.vix.v)[0]} : null,
+    inst:anaTabs().slice(0, 5).map(k => { const r = (C.inst || {})[k];
+      return {n:INSTR[k].n, p:r && r.price != null ? r.price : null, tf:TFS.map(([tf]) => r && r.tf[tf] ? r.tf[tf].dir : 0)}; })
+  } : null;
+  return {t:now, sync:S.set.lastSync || 0, tfs:TFS.map(x => x[0]),
+    next:n ? {k:n.key, s:n.start, ti:n.title, c:n.ccy || '', st:st(n)} : null,
+    ev:ev.map(e => ({k:e.key, s:e.start, e:e.end, ad:!!e.allDay, i:e.impact, c:e.ccy || '', ti:e.title, st:e.allDay ? '' : st(e),
+      cat:CATS[e.cat].n, cc:CATS[e.cat].c, info:String(e.info || '').slice(0, 100)})),
+    ana};
+}
+let wTimer = 0;
+function pushWidget(now){
+  if (!IS_ANDROID || !window.Android || !Android.widget) return;
+  clearTimeout(wTimer);
+  const go = () => { try{ Android.widget(JSON.stringify(widgetFeed())); }catch(_){} };
+  if (now) go(); else wTimer = setTimeout(go, 400);
+}
+// Kliknięcie wydarzenia na widgecie otwiera jego kartę
+window.onNativeEvent = () => { const k = IS_ANDROID && Android.takeEvent ? Android.takeEvent() : ''; if (!k) return; closeSheet(); tab = 'up'; render(); openEvent(k); };
+
 /* ---------- Windows: mini-widget na pulpicie i podpowiedź ikony w zasobniku ---------- */
 function nextHigh(){ const now = Date.now(); return visible().find(e => !e.allDay && e.start > now && IMP[e.impact] >= 3); }
 function trayTip(){
@@ -1492,10 +1523,12 @@ if (WIDGET){
   startWidget();
 } else if (BG){
   // Uruchomione przez zadanie w tle na Androidzie: synchronizacja, przeplanowanie przypomnień, koniec.
-  syncAll(false, true).catch(() => {}).then(() => { try{ Android.bgDone(); }catch(_){} });
+  // Analiza rynku też w tle, żeby widget na telefonie miał świeży sentyment i trendy.
+  syncAll(false, true).catch(() => {}).then(() => syncAna(true)).catch(() => {}).then(() => { pushWidget(true); try{ Android.bgDone(); }catch(_){} });
 } else {
   render();
   reschedule();
+  window.onNativeEvent();
   Native.setBgSync(S.set.syncEvery);
   if (Native.notifyState() === 'ask') Native.askNotify();
   syncAll(false, stale());

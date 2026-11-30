@@ -25,7 +25,8 @@ import java.util.concurrent.Executors;
 public class SyncJob extends JobService {
 
     static final int JOB_ID = 7001;
-    private static final long TIMEOUT_MS = 120_000;
+    static final int JOB_NOW = 7002;
+    private static final long TIMEOUT_MS = 180_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newFixedThreadPool(3);
@@ -49,9 +50,24 @@ public class SyncJob extends JobService {
         js.schedule(job);
     }
 
+    /** Jednorazowa synchronizacja teraz (przycisk ⟳ na widgecie). */
+    static void runNow(Context ctx) {
+        JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (js == null) return;
+        JobInfo.Builder b = new JobInfo.Builder(JOB_NOW, new ComponentName(ctx, SyncJob.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setExpedited(true);
+        try { js.schedule(b.build()); }
+        catch (Exception e) { try { js.schedule(new JobInfo.Builder(JOB_NOW, new ComponentName(ctx, SyncJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build()); } catch (Exception ignored) { } }
+    }
+
     @Override
     public boolean onStartJob(JobParameters p) {
-        if (MainActivity.visible) return false;   // aplikacja otwarta: synchronizuje sama
+        if (MainActivity.visible) {   // aplikacja otwarta: synchronizuje sama
+            Alarms.prefs(this).edit().remove("wRefresh").apply();
+            WidgetProvider.updateAll(this);
+            return false;
+        }
         params = p;
         finished = false;
         Alarms.channels(this);
@@ -80,7 +96,8 @@ public class SyncJob extends JobService {
         if (finished) return;
         finished = true;
         cleanup();
-        if (params != null) jobFinished(params, retry);
+        if (retry) { Alarms.prefs(this).edit().remove("wRefresh").apply(); WidgetProvider.updateAll(this); }
+        if (params != null) jobFinished(params, retry && params.getJobId() == JOB_ID);
     }
 
     private void cleanup() {
@@ -97,6 +114,8 @@ public class SyncJob extends JobService {
     class BgBridge {
         @JavascriptInterface public void http(final int id, final String url) { net.execute(() -> Http.get(url, (st, b) -> deliver(id, st, b))); }
         @JavascriptInterface public void schedule(String json) { Alarms.scheduleAll(SyncJob.this, json); }
+        @JavascriptInterface public void widget(String json) { WidgetProvider.push(SyncJob.this, json); }
+        @JavascriptInterface public String takeEvent() { return ""; }
         @JavascriptInterface public void bgDone() { main.post(() -> finish(false)); }
         @JavascriptInterface public void setBgSync(int minutes) { }
         @JavascriptInterface public String notifyState() { return "granted"; }

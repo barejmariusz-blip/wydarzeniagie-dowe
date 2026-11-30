@@ -38,6 +38,8 @@ public class MainActivity extends Activity {
     static volatile boolean visible;
 
     private WebView web;
+    /** Klucz wydarzenia klikniętego na widgecie; strona odbiera go przez Android.takeEvent(). */
+    private volatile String pendingEv;
     private ValueCallback<Uri[]> fileCallback;
     private final ExecutorService net = Executors.newFixedThreadPool(3);
 
@@ -45,6 +47,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Alarms.channels(this);
+        pendingEv = evFrom(getIntent());
 
         web = new WebView(this);
         web.setBackgroundColor(0xFF0B0D12);
@@ -87,6 +90,21 @@ public class MainActivity extends Activity {
 
         if (state != null) web.restoreState(state);
         else web.loadUrl("file:///android_asset/index.html");
+    }
+
+    private static String evFrom(Intent i) {
+        return i == null ? null : i.getStringExtra(WidgetProvider.EXTRA_EV);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String k = evFrom(intent);
+        if (k != null) {
+            pendingEv = k;
+            if (web != null) web.evaluateJavascript("window.onNativeEvent&&window.onNativeEvent()", null);
+        }
     }
 
     @Override
@@ -147,6 +165,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void bgDone() { }
+
+        /** Dane dla widgetu na ekranie głównym (JSON z widgetFeed()). */
+        @JavascriptInterface
+        public void widget(String json) { WidgetProvider.push(MainActivity.this, json); }
+
+        @JavascriptInterface
+        public String takeEvent() { String k = pendingEv; pendingEv = null; return k == null ? "" : k; }
 
         /** [{at, title, body}] — zastępuje wszystkie zaplanowane przypomnienia. */
         @JavascriptInterface
