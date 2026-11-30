@@ -62,9 +62,9 @@ public class WidgetProvider extends AppWidgetProvider {
         int[] ids = ids(c);
         if (ids.length == 0) { cancelTick(c); return; }
         AppWidgetManager m = AppWidgetManager.getInstance(c);
-        for (int id : ids) m.updateAppWidget(id, build(c, id));
-        m.notifyAppWidgetViewDataChanged(ids, R.id.w_list);
-        scheduleTick(c);
+        for (int id : ids) m.updateAppWidget(id, safeBuild(c, id));
+        try { m.notifyAppWidgetViewDataChanged(ids, R.id.w_list); } catch (Throwable ignored) { }
+        try { scheduleTick(c); } catch (Throwable ignored) { }
     }
 
     /* ---------- cykl życia ---------- */
@@ -80,6 +80,10 @@ public class WidgetProvider extends AppWidgetProvider {
 
     @Override
     public void onReceive(Context c, Intent i) {
+        try { receive(c, i); } catch (Throwable ignored) { }
+    }
+
+    private void receive(Context c, Intent i) {
         String a = i.getAction();
         if (ACTION_TICK.equals(a)) { updateAll(c); return; }
         if (ACTION_REFRESH.equals(a)) {
@@ -117,6 +121,16 @@ public class WidgetProvider extends AppWidgetProvider {
         Intent i = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (evKey != null) { i.putExtra(EXTRA_EV, evKey); i.setData(Uri.parse("wg://ev/" + Uri.encode(evKey))); }
         return PendingIntent.getActivity(c, req, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** Błąd po stronie apki pokazuje się na widgecie zamiast „Nie można wczytać widżetu”. */
+    static RemoteViews safeBuild(Context c, int id) {
+        try { return build(c, id); }
+        catch (Throwable t) {
+            RemoteViews e = new RemoteViews(c.getPackageName(), R.layout.widget_error);
+            e.setTextViewText(R.id.we_txt, "Błąd widgetu:\n" + t);
+            return e;
+        }
     }
 
     static RemoteViews build(Context c, int id) {
