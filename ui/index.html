@@ -1491,7 +1491,11 @@ function bondDue(){
     if ((C.nbpT || 0) < since && Date.now() - (C.nbpTry || 0) > 3 * HOUR) out.nbp = true; }
   const cpiWant = ymAdd(cur, -1);   // finalny odczyt za poprzedni miesiąc GUS publikuje ok. 15.
   if ((!C.cpiT || (now.getDate() >= 13 && !(C.cpi || {})[cpiWant])) && Date.now() - (C.cpiTry || 0) > 6 * HOUR) out.cpi = true;
-  if (!C.nbpT || (!RPP.some(k => k >= today) && Date.now() - C.nbpT > 30 * DAY && Date.now() - (C.nbpTry || 0) > 6 * HOUR)) out.nbp = true;
+  // Rentowności rynkowe: PL/DE/strefa euro z Eurostatu (miesięczne, publikowane na początku miesiąca), USA 10Y z Yahoo (raz dziennie w dni robocze)
+  const Y = C.yld || {};
+  if ((!Y.eu || Y.eu.month < ymAdd(cur, -1)) && Date.now() - (Y.euTry || 0) > 6 * HOUR) out.yeu = true;
+  if (now.getDay() % 6 && (!Y.us || dKey(new Date(Y.us.t)) !== today) && now.getHours() >= 9 && Date.now() - (Y.usTry || 0) > 3 * HOUR) out.yus = true;
+  if ((!C.nbpT || (!RPP.some(k => k >= today) && Date.now() - C.nbpT > 30 * DAY)) && Date.now() - (C.nbpTry || 0) > 6 * HOUR) out.nbp = true;
   return out;
 }
 function bondNext(){
@@ -1501,11 +1505,11 @@ function bondNext(){
   const r = RPP.find(k => k >= dKey(now));
   const cw = ymAdd(cur, -1), cpi = (oblCache().cpi || {})[cw] ? '13 ' + MN[nm.getMonth()] + ' (odczyt za ' + ymName(cur) + ')'
     : now.getDate() >= 13 ? 'co kilka godzin, aż GUS poda odczyt za ' + ymName(cw) : '13 ' + MN[now.getMonth()] + ' (odczyt za ' + ymName(cw) + ')';
-  return {mf, cpi, nbp: r ? fmtK(r) + ' po 16:00 (decyzja RPP)' : 'raz w miesiącu (brak dat RPP w kalendarzu)'};
+  return {mf, cpi, yld:'Eurostat raz w miesiącu (na początku miesiąca), USA codziennie w dni robocze', nbp: r ? fmtK(r) + ' po 16:00 (decyzja RPP)' : 'raz w miesiącu (brak dat RPP w kalendarzu)'};
 }
 async function syncBonds(force){
-  const C = oblCache(), due = force ? {mf:true, nbp:true, cpi:true} : bondDue();
-  if (oblBusy || WIDGET || (!due.mf && !due.nbp && !due.cpi)) return;
+  const C = oblCache(), due = force ? {mf:true, nbp:true, cpi:true, yeu:true, yus:true} : bondDue();
+  if (oblBusy || WIDGET || !Object.values(due).some(Boolean)) return;
   oblBusy = true; C.t = Date.now(); const errs = {...(C.errs || {})};
   if (due.nbp) try{   // NBP: oficjalny plik ze stopami
     C.nbpTry = Date.now();
@@ -1530,6 +1534,24 @@ async function syncBonds(force){
     else { C.next = {month, rates:found[month], t:Date.now()}; if (found[cur] && Object.keys(found[cur]).length >= 3) C.live = {month:cur, rates:found[cur], t:Date.now()}; }
     delete errs.MF;
   }catch(e){ errs.MF = String(e.message || e); }
+  const Y = C.yld = C.yld || {};
+  if (due.yeu) try{   // Eurostat: rentowność 10-letnich obligacji (kryterium konwergencji), ostatni miesiąc
+    Y.euTry = Date.now();
+    const j = await getJSON('https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/irt_lt_mcby_m?format=JSON&lang=EN&geo=PL&geo=DE&geo=EA&lastTimePeriod=1');
+    const id = j.id, size = j.size, gi = id.indexOf('geo'), ti = id.indexOf('time');
+    const tIdx = j.dimension.time.category.index, month = Object.keys(tIdx)[0], vals = {};
+    for (const [g, k] of Object.entries(j.dimension.geo.category.index)){
+      let flat = 0; for (let d = 0; d < id.length; d++) flat = flat * size[d] + (d === gi ? k : d === ti ? tIdx[month] : 0);
+      const v = j.value[flat] ?? j.value[String(flat)]; if (v != null) vals[g] = +v;
+    }
+    if (!vals.PL) throw new Error('brak danych dla Polski');
+    Y.eu = {month, vals, t:Date.now()}; delete errs.EU;
+  }catch(e){ errs.EU = String(e.message || e); }
+  if (due.yus) try{   // Yahoo ^TNX = rentowność 10-letnich obligacji USA w %
+    Y.usTry = Date.now();
+    const r = await yahoo('^TNX', '1d', '5d'); const v = r.price; if (!(v > 0 && v < 30)) throw new Error('zła wartość');
+    Y.us = {v, t:Date.now()}; delete errs.US;
+  }catch(e){ errs.US = String(e.message || e); }
   if (due.cpi) try{   // GUS: tabela miesięcznych wskaźników CPI, wiersz „analogiczny miesiąc poprzedniego roku = 100”
     C.cpiTry = Date.now();
     const h = await getText('https://stat.gov.pl/obszary-tematyczne/ceny-handel/wskazniki-cen/wskazniki-cen-towarow-i-uslug-konsumpcyjnych-pot-inflacja-/miesieczne-wskazniki-cen-towarow-i-uslug-konsumpcyjnych-od-1982-roku/');
@@ -1574,10 +1596,12 @@ function vBonds(){
           <small>${b.type === 'ref' ? '1. miesiąc' : b.type === 'cpi' ? '1. rok' : 'stałe'}</small></div></div>
       <div style="font-size:12px;color:var(--mut);margin-top:6px;display:flex;gap:10px;flex-wrap:wrap">
         ${b.k !== 'OTS' ? `<span>Potem: <span style="color:var(--tx)">${esc(laterTxt(b))}</span>${b.type !== 'fixed' ? ` ≈ <b style="color:var(--acc)">${pct(b.next)}</b>` : ''}</span>` : ''}
-        <span>Odsetki: ${esc(b.pay)}</span><span>Wcześniejszy wykup: ${esc(b.fee)}</span></div></div>`;
+        <span>Odsetki: ${esc(b.pay)}</span><span>Wcześniejszy wykup: ${esc(b.fee)}</span></div>
+      ${b.rate != null ? `<div class="tm" data-k="${b.k}" style="margin-top:6px;padding-top:6px;border-top:1px solid var(--line);font-size:13px">${tmLine(b)}</div>` : ''}
+      </div>`;
   }
   const real = B.list.filter(b => b.k === 'TOS')[0];
-  h += calcCard();
+  h += calcCard() + '<div id="yieldBox">' + yieldCard() + '</div>';
   h += `<div class="day" style="margin-top:16px"><span>Od czego zależą kolejne okresy</span></div>
   <div class="card">
     <div class="row"><span style="flex:1">Stopa referencyjna NBP</span><b style="font-size:18px">${pct(B.ref.v)}</b></div>
@@ -1591,7 +1615,7 @@ function vBonds(){
   </div>
   ${(() => { const N = bondNext(); return `<div class="card"><b>Kiedy apka sprawdza</b><div style="font-size:13px;margin-top:4px">
     Oferta MF zmienia się raz w miesiącu: następne sprawdzenie ${esc(N.mf)}.<br>Stopa NBP zmienia się tylko po decyzji RPP: następne sprawdzenie ${esc(N.nbp)}.<br>
-    Inflacja (GUS) zmienia się raz w miesiącu: następne sprawdzenie ${esc(N.cpi)}.</div>
+    Inflacja (GUS) zmienia się raz w miesiącu: następne sprawdzenie ${esc(N.cpi)}.<br>Rentowność rynkowa: ${esc(N.yld)}.</div>
     ${errs.MF ? `<div style="color:var(--bad);font-size:12px;margin-top:4px">Oferta: ${esc(errs.MF)}${B.live ? '' : ' – pokazuję ofertę wbudowaną'}.</div>` : ''}${errs.GUS ? `<div style="color:var(--bad);font-size:12px">GUS: ${esc(errs.GUS)} – inflacja z wartości wbudowanych.</div>` : ''}</div>`; })()}
   <p style="text-align:center"><small>„≈” = stawka, jaką dostałby okres odsetkowy zaczynający się teraz. Odsetki obciąża podatek Belki 19% (poza IKE/IKZE).<br>Dane informacyjne, nie stanowią porady inwestycyjnej.</small></p>`;
   $('#view').innerHTML = h;
@@ -1633,20 +1657,52 @@ function simBond(b, P, years, infl, ref, ike){
   const end = val + cash, tot = end / P - 1, yr = Math.pow(end / P, 1 / years) - 1, real = (1 + yr) / (1 + Math.max(-0.99, infl / 100)) - 1;
   return {end, gain:end - P, tot, yr, real, later};
 }
+function tmLine(b){   // zwrot przy trzymaniu do wykupu, z założeniami z kalkulatora
+  if (!b || b.rate == null) return '';
+  const cc = calcCfg(), yrs = b.m / 12, r = simBond(b, 10000, yrs, cc.infl, cc.ref, cc.ike);
+  return `Do wykupu (${b.m < 12 ? b.m + ' mies.' : yrs + (yrs === 1 ? ' rok' : yrs < 5 ? ' lata' : ' lat')}): <b>${r.tot >= 0 ? '+' : ''}${fmtNum(r.tot * 100, 1)}%</b> łącznie · <b style="color:var(--acc)">${fmtNum(r.yr * 100, 2)}%</b> rocznie${cc.ike ? '' : ' netto'} · realnie <span style="color:${r.real >= 0 ? 'var(--ok)' : 'var(--bad)'}">${r.real >= 0 ? '+' : ''}${fmtNum(r.real * 100, 2)}%</span>`;
+}
+const MKT_NAMES = {PL:'Polska 10Y', DE:'Niemcy 10Y', EA:'Strefa euro 10Y', US:'USA 10Y'};
+function mktList(){
+  const Y = oblCache().yld || {}, out = [];
+  if (Y.eu) for (const k of ['PL', 'DE', 'EA']) if (Y.eu.vals[k] != null) out.push({k, name:MKT_NAMES[k], v:Y.eu.vals[k], when:'średnia ' + ymName(Y.eu.month), src:'Eurostat'});
+  if (Y.us) out.push({k:'US', name:MKT_NAMES.US, v:Y.us.v, when:when(Y.us.t), src:'Yahoo'});
+  return out;
+}
+function simYield(y, P, years, infl, ike){   // stała rentowność, roczna kapitalizacja, podatek na końcu
+  const gross = P * Math.pow(1 + y / 100, years) - P, end = P + gross * (ike ? 1 : 0.81);
+  const yr = Math.pow(end / P, 1 / years) - 1;
+  return {end, gain:end - P, tot:end / P - 1, yr, real:(1 + yr) / (1 + infl / 100) - 1};
+}
+function yieldCard(){
+  const L = mktList(), c = calcCfg(), e = (oblCache().errs || {});
+  const zl = v => fmtNum(Math.round(v), 0).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' zł';
+  return `<div class="day" style="margin-top:16px"><span>Rentowność rynkowa (obligacje 10-letnie)</span></div>
+  <div class="card">${L.length ? L.map(m => { const r = simYield(m.v, c.P, c.years, c.infl, c.ike);
+      return `<div class="row" style="flex-wrap:nowrap;padding:6px 0;border-bottom:1px solid var(--line)"><div style="flex:1;min-width:0"><b>${esc(m.name)}</b>
+        <div style="font-size:12px;color:var(--mut)">${esc(m.src)} · ${esc(m.when)}<br>po ${c.years} ${c.years === 1 ? 'roku' : 'latach'}: ${zl(r.end)} (${r.tot >= 0 ? '+' : ''}${fmtNum(r.tot * 100, 1)}%${c.ike ? '' : ' netto'})</div></div>
+        <b style="font-size:20px">${fmtNum(m.v, 2)}%</b></div>`; }).join('')
+    : '<small>Brak danych – pobiorą się przy następnej synchronizacji (⟳).</small>'}
+    ${e.EU ? `<div style="color:var(--bad);font-size:12px">Eurostat: ${esc(e.EU)}</div>` : ''}${e.US ? `<div style="color:var(--bad);font-size:12px">USA 10Y: ${esc(e.US)}</div>` : ''}
+    <small style="display:block;margin-top:6px">Rentowność to roczny zwrot z obligacji kupionej dziś po cenie rynkowej i trzymanej do wykupu. Detalicznych obligacji (EDO, COI…) nie dotyczy, ale pokazuje, ile płaci rynek: gdy rentowności rosną, MF zwykle podnosi też oprocentowanie nowych serii detalicznych.
+    Przeliczenie wg kwoty i lat z kalkulatora wyżej.</small></div>`;
+}
 function calcCfg(){
   const B = bondState(), c = S.set.oblCalc || {};
   return {P:c.P || 10000, years:c.years || 10, infl:c.infl != null ? c.infl : B.cpi.v, ref:c.ref != null ? c.ref : B.ref.v, ike:!!c.ike, B};
 }
 function calcHtml(){
   const c = calcCfg(), fam = S.set.oblFam !== false;
-  const rows = c.B.list.filter(b => b.rate != null && (fam || !b.fam)).map(b => ({b, r:simBond(b, c.P, c.years, c.infl, c.ref, c.ike)})).sort((a, b) => b.r.end - a.r.end);
+  const rows = c.B.list.filter(b => b.rate != null && (fam || !b.fam)).map(b => ({b, r:simBond(b, c.P, c.years, c.infl, c.ref, c.ike)}))
+    .concat(mktList().filter(m => m.k === 'PL' || m.k === 'US').map(m => ({b:{k:m.name, mkt:true}, r:simYield(m.v, c.P, c.years, c.infl, c.ike)}))).sort((a, b) => b.r.end - a.r.end);
   const zl = v => fmtNum(Math.round(v), 0).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' zł';
   return rows.map(({b, r}, i) => `<div class="row" style="flex-wrap:nowrap;padding:8px 0;border-top:1px solid var(--line)">
-      <div style="flex:1;min-width:0"><b>${b.k}</b>${i === 0 ? ' <span class="tag" style="color:var(--ok)">najlepsza</span>' : ''}
+      <div style="flex:1;min-width:0"><b>${esc(b.k)}</b>${b.mkt ? ' <span class="tag">rynek</span>' : ''}${i === 0 ? ' <span class="tag" style="color:var(--ok)">najlepsza</span>' : ''}
         <div style="font-size:12px;color:var(--mut)">${zl(r.end)} · zysk ${zl(r.gain)} (${r.tot >= 0 ? '+' : ''}${fmtNum(r.tot * 100, 1)}%)</div></div>
       <div style="text-align:right"><b style="font-size:18px">${fmtNum(r.yr * 100, 2)}%</b><div style="font-size:12px;color:${r.real >= 0 ? 'var(--ok)' : 'var(--bad)'}">realnie ${r.real >= 0 ? '+' : ''}${fmtNum(r.real * 100, 2)}%</div></div></div>`).join('')
     + `<small style="display:block;margin-top:8px">„%” = średnio rocznie netto${c.ike ? ' (IKE/IKZE, bez podatku)' : ' po podatku 19%'}; „realnie” = ponad założoną inflację.
       Po zapadnięciu kupujesz kolejną serię na dzisiejszych warunkach; odsetki ROR/DOR/COI nie są reinwestowane; gdy horyzont kończy się przed terminem serii, liczona jest opłata za wcześniejszy wykup.
+      „rynek” = gdyby cały okres zarabiać dzisiejszą rentowność 10-latek z kapitalizacją (np. ETF/obligacja z rynku trzymana do wykupu, bez ryzyka walutowego i kosztów).
       To symulacja przy stałej inflacji i stopie NBP, nie prognoza.</small>`;
 }
 function calcCard(){
@@ -1668,6 +1724,8 @@ function bindCalc(){
     const n = id => { const v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) ? v : null; };
     S.set.oblCalc = {P:Math.max(100, n('#cP') || 10000), years:+$('#cY').value, infl:n('#cI'), ref:n('#cR'), ike:$('#cK').checked};
     $('#cYv').textContent = $('#cY').value; save(); $('#calcOut').innerHTML = calcHtml();
+    const yc = $('#yieldBox'); if (yc) yc.innerHTML = yieldCard();
+    const L = bondState().list; $('#view').querySelectorAll('.tm').forEach(el => el.innerHTML = tmLine(L.find(x => x.k === el.dataset.k)));
   };
   ['#cP', '#cI', '#cR'].forEach(id => $(id).oninput = upd); $('#cY').oninput = upd; $('#cK').onchange = upd;
 }

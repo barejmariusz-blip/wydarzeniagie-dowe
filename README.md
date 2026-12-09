@@ -62,6 +62,8 @@ Zakładka **Obligacje**: oprocentowanie wszystkich detalicznych obligacji skarbo
 - stawka na start, zasada w kolejnych okresach (marża ponad stopę NBP albo inflację), wypłata odsetek, opłata za wcześniejszy wykup, kod serii,
 - „≈” – ile dostałby kolejny okres odsetkowy zaczynający się teraz (stopa referencyjna NBP + marża, inflacja CPI + marża),
 - po kliknięciu: opis i przykład na 10 000 zł brutto i po podatku Belki.
+- pod każdą serią: zwrot przy trzymaniu do wykupu (łącznie, rocznie netto, realnie ponad inflację),
+- rentowność rynkowa 10-latek: Polska, Niemcy, strefa euro (Eurostat, średnia miesięczna, sprawdzane na początku miesiąca) i USA (Yahoo ^TNX, raz dziennie), z przeliczeniem na kwotę i lata z kalkulatora; Polska i USA są też w rankingu kalkulatora,
 - kalkulator „Ile zarobisz po latach”: kwota, horyzont 1–12 lat, założona inflacja i stopa NBP, IKE/IKZE; dla każdej serii wartość końcowa netto, średni % rocznie i realnie ponad inflację (z rolowaniem serii, podatkiem i opłatą za wcześniejszy wykup).
 
 Dane są oficjalne (MF, NBP, GUS), ale apka bierze je z dowolnej strony, która je publikuje, i tylko w dni, w które się zmieniają:
