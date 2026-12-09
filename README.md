@@ -63,7 +63,12 @@ Zakładka **Obligacje**: oprocentowanie wszystkich detalicznych obligacji skarbo
 - „≈” – ile dostałby kolejny okres odsetkowy zaczynający się teraz (stopa referencyjna NBP + marża, inflacja CPI + marża),
 - po kliknięciu: opis i przykład na 10 000 zł brutto i po podatku Belki.
 
-Bez odpytywania na żywo, tylko w dni, w które dane się zmieniają: oferta MF (obligacjeskarbowe.pl) od 20. dnia miesiąca, aż pojawi się oferta na kolejny miesiąc (pokazywana z wyprzedzeniem i porównaniem), stopa NBP (`static.nbp.pl`) w dzień decyzji RPP po 16:00 i dzień po niej (bez znanych dat RPP raz w miesiącu). Jeśli strony nie da się odczytać, apka pokazuje ofertę wpisaną w kodzie (`BOND_OFFER`, `BONDS` w `ui/index.html`). Inflację (`CPI_PL`) trzeba dopisywać co miesiąc.
+Dane są oficjalne (MF, NBP, GUS), ale apka bierze je z dowolnej strony, która je publikuje, i tylko w dni, w które się zmieniają:
+- oferta MF: edolabs.pl, a gdy się nie uda, obligacjeskarbowe.pl; od 20. dnia miesiąca, aż pojawi się oferta na kolejny miesiąc (pokazywana z wyprzedzeniem i porównaniem),
+- stopa referencyjna: plik NBP, w dzień decyzji RPP po 16:00 i dzień po niej (bez znanych dat RPP raz w miesiącu),
+- inflacja CPI: tabela GUS z odczytami miesięcznymi, od 13. dnia miesiąca, aż pojawi się odczyt za poprzedni miesiąc.
+
+Gdy żadne źródło nie odpowie, apka pokazuje wartości wpisane w kod (`BOND_OFFER`, `BONDS`, `REF_BUILTIN`, `CPI_PL` w `ui/index.html`).
 
 ## Filtry i przypomnienia
 

@@ -1418,7 +1418,9 @@ const BONDS = [
    w:'Rodzinne: jak EDO, ale na 12 lat i z najwyższą marżą w ofercie. Tylko dla beneficjentów programu „Rodzina 800+”, kupowane wyłącznie w PKO BP.'}
 ];
 const REF_BUILTIN = {v:3.75, from:'2026-03-05'};                      // po decyzji RPP z 2.12.2026 bez zmian
-const CPI_PL = {'2026-10':[3.5, ''], '2026-11':[3.1, 'szybki szacunek GUS']};   // inflacja r/r; dopisywać co miesiąc
+const CPI_PL = {'2026-09':[4.1, ''], '2026-10':[3.5, ''], '2026-11':[3.1, 'szybki szacunek']};   // zapas, gdy GUS niedostępny
+// Inflacja: odczyty pobrane z GUS (finalne) mają pierwszeństwo nad wpisanymi w kodzie.
+const cpiAll = () => { const C = oblCache(), o = {...CPI_PL}; for (const [k, v] of Object.entries(C.cpi || {})) o[k] = [v, '']; return o; };
 const MN_NOM = ['styczeń','luty','marzec','kwiecień','maj','czerwiec','lipiec','sierpień','wrzesień','październik','listopad','grudzień'];
 const ymNow = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 const ymAdd = (ym, n) => { let [y, m] = ym.split('-').map(Number); m += n; y += Math.floor((m - 1) / 12); m = ((m - 1) % 12 + 12) % 12 + 1; return y + '-' + String(m).padStart(2, '0'); };
@@ -1429,8 +1431,8 @@ const pct = v => fmtNum(v, 2) + '%';
 
 // Inflacja dla okresu odsetkowego zaczynającego się w miesiącu `ym`: odczyt ogłoszony miesiąc wcześniej, czyli za miesiąc ym−2.
 function cpiFor(ym){
-  const want = ymAdd(ym, -2); if (CPI_PL[want]) return {v:CPI_PL[want][0], ym:want, exact:true};
-  const ks = Object.keys(CPI_PL).sort(); const k = ks[ks.length - 1]; return {v:CPI_PL[k][0], ym:k, exact:false};
+  const A = cpiAll(), want = ymAdd(ym, -2); if (A[want]) return {v:A[want][0], ym:want, exact:true};
+  const ks = Object.keys(A).sort(); const k = ks[ks.length - 1]; return {v:A[k][0], ym:k, exact:false};
 }
 function bondState(){
   const C = oblCache(), now = ymNow(), L = offerNow();
@@ -1454,6 +1456,26 @@ function offerNow(){ const C = oblCache(), cur = ymNow();
   return [C.next, C.live].filter(o => o && o.month <= cur && o.month >= BOND_OFFER.month).sort((a, b) => a.month < b.month ? 1 : -1)[0] || null; }
 function offerHave(){ const o = offerNow(); return o ? o.month : BOND_OFFER.month; }
 function offerNextKnown(){ const C = oblCache(), nx = ymAdd(ymNow(), 1); return BOND_OFFER.month >= nx || !!(C.next && C.next.month >= nx); }
+const BOND_SRC = ['https://edolabs.pl/porownanie-obligacji', 'https://www.obligacjeskarbowe.pl/oferta-obligacji/', 'https://www.obligacjeskarbowe.pl/'];
+// Oferta ze strony: kody serii (np. EDO1236) wyznaczają miesiąc sprzedaży, stawka to pierwszy procent po kodzie.
+// Serie bez kodu na stronie (np. ROS/ROD) dobierane po nazwie, gdy miesiąc jest już znany z innych serii.
+function parseOffer(html){
+  const txt = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ');
+  const cur = ymNow(), found = {}, rateAt = i => { const r = (txt.slice(i, i + 300).match(/(\d{1,2}[,.]\d{1,2})\s*%/) || [])[1]; const v = r && parseFloat(r.replace(',', '.')); return v > 0 && v < 20 ? v : null; };
+  for (const b of BONDS){
+    const rx = new RegExp('\\b' + b.k + '(\\d{2})(\\d{2})\\b', 'g'); let m;
+    while ((m = rx.exec(txt))){
+      const sale = ymAdd('20' + m[2] + '-' + m[1], -b.m); if (sale > ymAdd(cur, 1) || sale < ymAdd(cur, -1)) continue;
+      const v = rateAt(m.index); if (v == null) continue;
+      (found[sale] = found[sale] || {})[b.k] = found[sale][b.k] ?? v;
+    }
+  }
+  const month = Object.keys(found).filter(k => Object.keys(found[k]).length >= 3).sort().pop(); if (!month) return null;
+  for (const b of BONDS) if (found[month][b.k] == null){
+    const m = new RegExp('\\b' + b.k + '\\b(?!\\d)').exec(txt); const v = m && rateAt(m.index); if (v != null) found[month][b.k] = v;
+  }
+  const out = {}; for (const k in found) if (Object.keys(found[k]).length >= 3) out[k] = found[k]; return out;
+}
 let oblBusy = false;
 // Kiedy w ogóle pytać (dane zmieniają się rzadko, więc bez odpytywania na żywo):
 // - oferta MF: ogłaszana w ostatnim tygodniu miesiąca na kolejny miesiąc → od 20. dnia do skutku (aż pojawi się nowa oferta),
@@ -1467,6 +1489,8 @@ function bondDue(){
   const rpp = RPP.find(k => (k === today && now.getHours() >= 16) || k === yest);
   if (rpp){ const since = rpp === today ? new Date(now).setHours(16, 0, 0, 0) : localDay(rpp) + 16 * HOUR;
     if ((C.nbpT || 0) < since && Date.now() - (C.nbpTry || 0) > 3 * HOUR) out.nbp = true; }
+  const cpiWant = ymAdd(cur, -1);   // finalny odczyt za poprzedni miesiąc GUS publikuje ok. 15.
+  if ((!C.cpiT || (now.getDate() >= 13 && !(C.cpi || {})[cpiWant])) && Date.now() - (C.cpiTry || 0) > 6 * HOUR) out.cpi = true;
   if (!C.nbpT || (!RPP.some(k => k >= today) && Date.now() - C.nbpT > 30 * DAY && Date.now() - (C.nbpTry || 0) > 6 * HOUR)) out.nbp = true;
   return out;
 }
@@ -1475,11 +1499,13 @@ function bondNext(){
   const mf = offerHave() < cur || (now.getDate() >= 20 && !offerNextKnown()) ? 'co kilka godzin, aż MF opublikuje ofertę'
     : offerNextKnown() ? '20 ' + MN[nm.getMonth()] + ' (oferta na ' + ymName(ymAdd(cur, 2)) + ')' : '20 ' + MN[now.getMonth()] + ' (oferta na ' + ymName(ymAdd(cur, 1)) + ')';
   const r = RPP.find(k => k >= dKey(now));
-  return {mf, nbp: r ? fmtK(r) + ' po 16:00 (decyzja RPP)' : 'raz w miesiącu (brak dat RPP w kalendarzu)'};
+  const cw = ymAdd(cur, -1), cpi = (oblCache().cpi || {})[cw] ? '13 ' + MN[nm.getMonth()] + ' (odczyt za ' + ymName(cur) + ')'
+    : now.getDate() >= 13 ? 'co kilka godzin, aż GUS poda odczyt za ' + ymName(cw) : '13 ' + MN[now.getMonth()] + ' (odczyt za ' + ymName(cw) + ')';
+  return {mf, cpi, nbp: r ? fmtK(r) + ' po 16:00 (decyzja RPP)' : 'raz w miesiącu (brak dat RPP w kalendarzu)'};
 }
 async function syncBonds(force){
-  const C = oblCache(), due = force ? {mf:true, nbp:true} : bondDue();
-  if (oblBusy || WIDGET || (!due.mf && !due.nbp)) return;
+  const C = oblCache(), due = force ? {mf:true, nbp:true, cpi:true} : bondDue();
+  if (oblBusy || WIDGET || (!due.mf && !due.nbp && !due.cpi)) return;
   oblBusy = true; C.t = Date.now(); const errs = {...(C.errs || {})};
   if (due.nbp) try{   // NBP: oficjalny plik ze stopami
     C.nbpTry = Date.now();
@@ -1491,28 +1517,32 @@ async function syncBonds(force){
   }catch(e){ errs.NBP = String(e.message || e); }
   if (due.mf) try{   // MF: oferta z obligacjeskarbowe.pl (kody serii mówią, którego miesiąca dotyczy oferta)
     C.mfT = Date.now();
-    let html = '';
-    for (const u of ['https://www.obligacjeskarbowe.pl/oferta-obligacji/', 'https://www.obligacjeskarbowe.pl/']){
-      try{ html += ' ' + await getText(u); }catch(_){}
+    // Dane MF są te same wszędzie, więc wystarczy dowolna strona z kodami serii. Kolejno, aż któraś da wynik.
+    let found = null, last = 'strony niedostępne';
+    for (const u of BOND_SRC){
+      try{ const f = parseOffer(await getText(u)); if (f){ found = f; C.mfSrc = u.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]; break; } last = 'nie udało się odczytać oferty'; }
+      catch(e){ last = String(e.message || e); }
     }
-    if (!html.trim()) throw new Error('strona niedostępna');
-    const txt = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ');
-    const cur = ymNow(), found = {};
-    for (const b of BONDS){
-      const rx = new RegExp('\\b' + b.k + '(\\d{2})(\\d{2})\\b', 'g'); let m;
-      while ((m = rx.exec(txt))){
-        const sale = ymAdd('20' + m[2] + '-' + m[1], -b.m); if (sale > ymAdd(cur, 1) || sale < ymAdd(cur, -1)) continue;
-        const r = (txt.slice(m.index, m.index + 700).match(/(\d{1,2}[,.]\d{1,2})\s*%/) || [])[1]; if (!r) continue;
-        const v = parseFloat(r.replace(',', '.')); if (!(v > 0 && v < 20)) continue;
-        (found[sale] = found[sale] || {})[b.k] = found[sale][b.k] ?? v;
-      }
-    }
-    const month = Object.keys(found).filter(k => Object.keys(found[k]).length >= 3).sort().pop();   // najnowsza oferta (także ta na przyszły miesiąc)
-    if (!month) throw new Error('nie udało się odczytać oferty ze strony');
+    if (!found) throw new Error(last);
+    const cur = ymNow();
+    const month = Object.keys(found).sort().pop();   // najnowsza oferta (także ta na przyszły miesiąc)
     if (month <= cur) C.live = {month, rates:found[month], t:Date.now()};
     else { C.next = {month, rates:found[month], t:Date.now()}; if (found[cur] && Object.keys(found[cur]).length >= 3) C.live = {month:cur, rates:found[cur], t:Date.now()}; }
     delete errs.MF;
   }catch(e){ errs.MF = String(e.message || e); }
+  if (due.cpi) try{   // GUS: tabela miesięcznych wskaźników CPI, wiersz „analogiczny miesiąc poprzedniego roku = 100”
+    C.cpiTry = Date.now();
+    const h = await getText('https://stat.gov.pl/obszary-tematyczne/ceny-handel/wskazniki-cen/wskazniki-cen-towarow-i-uslug-konsumpcyjnych-pot-inflacja-/miesieczne-wskazniki-cen-towarow-i-uslug-konsumpcyjnych-od-1982-roku/');
+    const t = h.replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ');
+    const i = t.search(/Analogiczny miesi\S* poprzedniego roku\s*=\s*100/i); if (i < 0) throw new Error('brak tabeli CPI');
+    let sec = t.slice(i + 20); const j = sec.search(/narastaj|Rok poprzedni\s*=|Grudzie\S* poprzedniego|Poprzedni miesi/i); if (j > 0) sec = sec.slice(0, j);
+    const y0 = new Date().getFullYear(), got = {}; let m;
+    const rx = /\b(20\d\d)((?:\s+\d{2,3},\d)+)/g;
+    while ((m = rx.exec(sec))){ const y = +m[1]; if (y < y0 - 1 || got[y]) continue;
+      got[y] = 1; m[2].trim().split(/\s+/).slice(0, 12).forEach((v, k) => { const x = parseFloat(v.replace(',', '.')); if (x > 50 && x < 200) (C.cpi = C.cpi || {})[y + '-' + String(k + 1).padStart(2, '0')] = Math.round((x - 100) * 10) / 10; }); }
+    if (!got[y0] && !got[y0 - 1]) throw new Error('nie udało się odczytać CPI');
+    C.cpiT = Date.now(); delete errs.GUS;
+  }catch(e){ errs.GUS = String(e.message || e); }
   C.errs = errs; save(); oblBusy = false;
   if (tab === 'obl') render();
   if (force && !BG) toast(Object.keys(errs).length ? 'Obligacje: ' + Object.entries(errs).map(([k, v]) => k + ' – ' + v).join('; ') : 'Obligacje zaktualizowane');
@@ -1523,7 +1553,7 @@ function vBonds(){
   const fam = S.set.oblFam !== false;
   const best = Math.max(...B.list.filter(b => fam || !b.fam).map(b => b.rate || 0));
   let h = `<div class="card"><div class="row"><b style="flex:1;font-size:16px">Oferta MF – ${ymName(B.month)}</b>
-      <span class="tag">${B.live ? 'z obligacjeskarbowe.pl' : 'wbudowana'}</span></div>
+      <span class="tag">${B.live ? esc(C.mfSrc || 'ze strony') : 'wbudowana'}</span></div>
     <small>${B.live ? 'Odczytano ' + when(offerNow().t) : esc(BOND_OFFER.src)}. 1 obligacja = 100 zł. Nową ofertę MF ogłasza zwykle w ostatnim tygodniu miesiąca.</small>
     ${B.stale ? `<div class="card warn" style="margin:8px 0 0">To oferta z miesiąca ${esc(ymName(B.month))}. Na ${esc(ymName(ymNow()))} nie mam jeszcze danych: sprawdź na obligacjeskarbowe.pl.</div>` : ''}
     ${B.list.some(b => b.rate == null) ? `<div class="card warn" style="margin:8px 0 0">Ze strony odczytano tylko część serii, brakujące oznaczone „–”.</div>` : ''}
@@ -1550,18 +1580,18 @@ function vBonds(){
   h += `<div class="day" style="margin-top:16px"><span>Od czego zależą kolejne okresy</span></div>
   <div class="card">
     <div class="row"><span style="flex:1">Stopa referencyjna NBP</span><b style="font-size:18px">${pct(B.ref.v)}</b></div>
-    <small>${B.ref.from ? 'Obowiązuje od ' + esc(B.ref.from.split('-').reverse().join('.')) + '. ' : ''}${B.ref.live ? 'Na żywo z NBP.' : 'Wartość wbudowana.'} Wpływa na ROR i DOR co miesiąc. Kolejna decyzja RPP w kalendarzu.</small>
+    <small>${B.ref.from ? 'Obowiązuje od ' + esc(B.ref.from.split('-').reverse().join('.')) + '. ' : ''}${B.ref.live ? 'Z NBP.' : 'Wartość wbudowana.'} Wpływa na ROR i DOR co miesiąc. Kolejna decyzja RPP w kalendarzu.</small>
     ${errs.NBP ? `<div style="color:var(--bad);font-size:12px">NBP: ${esc(errs.NBP)}</div>` : ''}
     <div class="row" style="margin-top:12px"><span style="flex:1">Inflacja CPI r/r (${esc(ymName(B.cpi.ym))})</span><b style="font-size:18px">${pct(B.cpi.v)}</b></div>
     <small>Okres odsetkowy COI/EDO/ROS/ROD zaczynający się w miesiącu M liczy się z inflacji ogłoszonej w miesiącu M−1 (czyli za M−2).
       ${B.cpi.exact ? 'Dla okresów startujących w ' + esc(MN[+ymNow().slice(5) - 1]) + ' to odczyt za ' + esc(ymName(B.cpi.ym)) + '.' : 'Brak odczytu dla bieżącego miesiąca, użyto ostatniego znanego.'}
-      ${Object.entries(CPI_PL).sort().reverse().map(([k, [v, n]]) => `<br>${esc(ymName(k))}: ${pct(v)}${n ? ' (' + esc(n) + ')' : ''}`).join('')}</small>
-    ${real ? `<div style="margin-top:10px;font-size:13px">Realnie (po odjęciu ostatniej inflacji ${pct(Object.entries(CPI_PL).sort().pop()[1][0])}): TOS ${pct(real.rate - Object.entries(CPI_PL).sort().pop()[1][0])} rocznie przed podatkiem.</div>` : ''}
+      ${Object.entries(cpiAll()).sort().reverse().slice(0, 3).map(([k, [v, n]]) => `<br>${esc(ymName(k))}: ${pct(v)}${n ? ' (' + esc(n) + ')' : ''}`).join('')}</small>
+    ${real ? `<div style="margin-top:10px;font-size:13px">Realnie (po odjęciu ostatniej inflacji ${pct(Object.entries(cpiAll()).sort().pop()[1][0])}): TOS ${pct(real.rate - Object.entries(cpiAll()).sort().pop()[1][0])} rocznie przed podatkiem.</div>` : ''}
   </div>
   ${(() => { const N = bondNext(); return `<div class="card"><b>Kiedy apka sprawdza</b><div style="font-size:13px;margin-top:4px">
     Oferta MF zmienia się raz w miesiącu: następne sprawdzenie ${esc(N.mf)}.<br>Stopa NBP zmienia się tylko po decyzji RPP: następne sprawdzenie ${esc(N.nbp)}.<br>
-    Inflacja: szybki szacunek GUS ostatniego dnia miesiąca, odczyt finalny ok. 15.: wpisywana w kodzie.</div>
-    ${errs.MF ? `<div style="color:var(--bad);font-size:12px;margin-top:4px">Strona MF: ${esc(errs.MF)}${B.live ? '' : ' – pokazuję ofertę wbudowaną'}.</div>` : ''}</div>`; })()}
+    Inflacja (GUS) zmienia się raz w miesiącu: następne sprawdzenie ${esc(N.cpi)}.</div>
+    ${errs.MF ? `<div style="color:var(--bad);font-size:12px;margin-top:4px">Oferta: ${esc(errs.MF)}${B.live ? '' : ' – pokazuję ofertę wbudowaną'}.</div>` : ''}${errs.GUS ? `<div style="color:var(--bad);font-size:12px">GUS: ${esc(errs.GUS)} – inflacja z wartości wbudowanych.</div>` : ''}</div>`; })()}
   <p style="text-align:center"><small>„≈” = stawka, jaką dostałby okres odsetkowy zaczynający się teraz. Odsetki obciąża podatek Belki 19% (poza IKE/IKZE).<br>Dane informacyjne, nie stanowią porady inwestycyjnej.</small></p>`;
   $('#view').innerHTML = h;
   $('#oblFam').onclick = () => { S.set.oblFam = !fam; save(); render(); };
