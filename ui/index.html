@@ -1433,7 +1433,7 @@ function cpiFor(ym){
   const ks = Object.keys(CPI_PL).sort(); const k = ks[ks.length - 1]; return {v:CPI_PL[k][0], ym:k, exact:false};
 }
 function bondState(){
-  const C = oblCache(), now = ymNow(), L = C.live && C.live.month >= BOND_OFFER.month ? C.live : null;
+  const C = oblCache(), now = ymNow(), L = offerNow();
   const month = L ? L.month : BOND_OFFER.month;
   const ref = C.ref || REF_BUILTIN, cpi = cpiFor(now);
   const list = BONDS.map(b => {
@@ -1449,19 +1449,48 @@ function laterTxt(b){
     : 'inflacja + ' + fmtNum(b.margin, 2) + ' (od 2. roku)';
 }
 
+// Oferta obowiązująca teraz (najnowsza z miesiącem ≤ bieżący) i czy znana jest już oferta na kolejny miesiąc.
+function offerNow(){ const C = oblCache(), cur = ymNow();
+  return [C.next, C.live].filter(o => o && o.month <= cur && o.month >= BOND_OFFER.month).sort((a, b) => a.month < b.month ? 1 : -1)[0] || null; }
+function offerHave(){ const o = offerNow(); return o ? o.month : BOND_OFFER.month; }
+function offerNextKnown(){ const C = oblCache(), nx = ymAdd(ymNow(), 1); return BOND_OFFER.month >= nx || !!(C.next && C.next.month >= nx); }
 let oblBusy = false;
+// Kiedy w ogóle pytać (dane zmieniają się rzadko, więc bez odpytywania na żywo):
+// - oferta MF: ogłaszana w ostatnim tygodniu miesiąca na kolejny miesiąc → od 20. dnia do skutku (aż pojawi się nowa oferta),
+//   oraz na początku miesiąca, jeśli bieżącej oferty nadal nie ma;
+// - stopa NBP: zmienia się tylko po decyzji RPP → w dzień decyzji (po 16:00) i dzień po niej; gdy brak znanych dat RPP, raz w miesiącu.
+const dKey = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function bondDue(){
+  const C = oblCache(), now = new Date(), cur = ymNow(), today = dKey(now), out = {};
+  if (offerHave() < cur || (now.getDate() >= 20 && !offerNextKnown())) out.mf = Date.now() - (C.mfT || 0) > 6 * HOUR;
+  const yest = dKey(new Date(now.getTime() - DAY));
+  const rpp = RPP.find(k => (k === today && now.getHours() >= 16) || k === yest);
+  if (rpp){ const since = rpp === today ? new Date(now).setHours(16, 0, 0, 0) : localDay(rpp) + 16 * HOUR;
+    if ((C.nbpT || 0) < since && Date.now() - (C.nbpTry || 0) > 3 * HOUR) out.nbp = true; }
+  if (!C.nbpT || (!RPP.some(k => k >= today) && Date.now() - C.nbpT > 30 * DAY && Date.now() - (C.nbpTry || 0) > 6 * HOUR)) out.nbp = true;
+  return out;
+}
+function bondNext(){
+  const now = new Date(), cur = ymNow(), nm = new Date(now.getFullYear(), now.getMonth() + 1, 20);
+  const mf = offerHave() < cur || (now.getDate() >= 20 && !offerNextKnown()) ? 'co kilka godzin, aż MF opublikuje ofertę'
+    : offerNextKnown() ? '20 ' + MN[nm.getMonth()] + ' (oferta na ' + ymName(ymAdd(cur, 2)) + ')' : '20 ' + MN[now.getMonth()] + ' (oferta na ' + ymName(ymAdd(cur, 1)) + ')';
+  const r = RPP.find(k => k >= dKey(now));
+  return {mf, nbp: r ? fmtK(r) + ' po 16:00 (decyzja RPP)' : 'raz w miesiącu (brak dat RPP w kalendarzu)'};
+}
 async function syncBonds(force){
-  const C = oblCache();
-  if (oblBusy || WIDGET || (!force && Date.now() - C.t < 6 * HOUR)) return;
-  oblBusy = true; C.t = Date.now(); const errs = {};
-  try{   // NBP: oficjalny plik ze stopami
+  const C = oblCache(), due = force ? {mf:true, nbp:true} : bondDue();
+  if (oblBusy || WIDGET || (!due.mf && !due.nbp)) return;
+  oblBusy = true; C.t = Date.now(); const errs = {...(C.errs || {})};
+  if (due.nbp) try{   // NBP: oficjalny plik ze stopami
+    C.nbpTry = Date.now();
     const x = await getText('https://static.nbp.pl/dane/stopy/stopy_procentowe.xml');
     const tag = (x.match(/<pozycja[^>]*\bid="ref"[^>]*>/i) || [])[0]; if (!tag) throw new Error('brak stopy ref. w pliku');
     const v = parseFloat(((tag.match(/oprocentowanie="([\d.,]+)"/) || [])[1] || '').replace(',', '.'));
     if (!(v >= 0 && v < 30)) throw new Error('zła wartość');
-    C.ref = {v, from:(tag.match(/obowiazuje_od="([\d-]+)"/) || [])[1] || '', live:true};
+    C.ref = {v, from:(tag.match(/obowiazuje_od="([\d-]+)"/) || [])[1] || '', live:true}; C.nbpT = Date.now(); delete errs.NBP;
   }catch(e){ errs.NBP = String(e.message || e); }
-  try{   // MF: oferta z obligacjeskarbowe.pl (kody serii mówią, którego miesiąca dotyczy oferta)
+  if (due.mf) try{   // MF: oferta z obligacjeskarbowe.pl (kody serii mówią, którego miesiąca dotyczy oferta)
+    C.mfT = Date.now();
     let html = '';
     for (const u of ['https://www.obligacjeskarbowe.pl/oferta-obligacji/', 'https://www.obligacjeskarbowe.pl/']){
       try{ html += ' ' + await getText(u); }catch(_){}
@@ -1475,12 +1504,14 @@ async function syncBonds(force){
         const sale = ymAdd('20' + m[2] + '-' + m[1], -b.m); if (sale > ymAdd(cur, 1) || sale < ymAdd(cur, -1)) continue;
         const r = (txt.slice(m.index, m.index + 700).match(/(\d{1,2}[,.]\d{1,2})\s*%/) || [])[1]; if (!r) continue;
         const v = parseFloat(r.replace(',', '.')); if (!(v > 0 && v < 20)) continue;
-        (found[sale] = found[sale] || {})[b.k] = (found[sale] || {})[b.k] ?? v;
+        (found[sale] = found[sale] || {})[b.k] = found[sale][b.k] ?? v;
       }
     }
-    const month = Object.keys(found).filter(k => k <= cur).sort().pop() || Object.keys(found).sort().pop();
-    if (!month || Object.keys(found[month]).length < 3) throw new Error('nie udało się odczytać oferty ze strony');
-    C.live = {month, rates:found[month], t:Date.now()};
+    const month = Object.keys(found).filter(k => Object.keys(found[k]).length >= 3).sort().pop();   // najnowsza oferta (także ta na przyszły miesiąc)
+    if (!month) throw new Error('nie udało się odczytać oferty ze strony');
+    if (month <= cur) C.live = {month, rates:found[month], t:Date.now()};
+    else { C.next = {month, rates:found[month], t:Date.now()}; if (found[cur] && Object.keys(found[cur]).length >= 3) C.live = {month:cur, rates:found[cur], t:Date.now()}; }
+    delete errs.MF;
   }catch(e){ errs.MF = String(e.message || e); }
   C.errs = errs; save(); oblBusy = false;
   if (tab === 'obl') render();
@@ -1493,10 +1524,13 @@ function vBonds(){
   const best = Math.max(...B.list.filter(b => fam || !b.fam).map(b => b.rate || 0));
   let h = `<div class="card"><div class="row"><b style="flex:1;font-size:16px">Oferta MF – ${ymName(B.month)}</b>
       <span class="tag">${B.live ? 'z obligacjeskarbowe.pl' : 'wbudowana'}</span></div>
-    <small>${B.live ? 'Odczytano ' + when(C.live.t) : esc(BOND_OFFER.src)}. 1 obligacja = 100 zł. Nową ofertę MF ogłasza zwykle w ostatnim tygodniu miesiąca.</small>
+    <small>${B.live ? 'Odczytano ' + when(offerNow().t) : esc(BOND_OFFER.src)}. 1 obligacja = 100 zł. Nową ofertę MF ogłasza zwykle w ostatnim tygodniu miesiąca.</small>
     ${B.stale ? `<div class="card warn" style="margin:8px 0 0">To oferta z miesiąca ${esc(ymName(B.month))}. Na ${esc(ymName(ymNow()))} nie mam jeszcze danych: sprawdź na obligacjeskarbowe.pl.</div>` : ''}
     ${B.list.some(b => b.rate == null) ? `<div class="card warn" style="margin:8px 0 0">Ze strony odczytano tylko część serii, brakujące oznaczone „–”.</div>` : ''}
   </div>
+  ${C.next && C.next.month > ymNow() ? `<div class="card" style="border-color:var(--acc)"><b>Od 1 ${esc(MN[+C.next.month.slice(5) - 1])}: nowa oferta</b>
+    <div style="font-size:13px;margin-top:4px">${BONDS.filter(b => C.next.rates[b.k] != null && (fam || !b.fam)).map(b => { const o = B.list.find(x => x.k === b.k), v = C.next.rates[b.k], d = o && o.rate != null ? v - o.rate : 0;
+      return `${b.k} <b>${pct(v)}</b>${d ? ` <span style="color:${d > 0 ? 'var(--ok)' : 'var(--hi)'}">(${d > 0 ? '+' : ''}${fmtNum(d, 2)})</span>` : ''}`; }).join(' · ')}</div></div>` : ''}
   <div class="chips" style="margin:4px 0 10px"><button class="chip ${fam ? 'on' : ''}" id="oblFam">Rodzinne (800+)</button>
     <button class="chip" id="oblWww">↗ obligacjeskarbowe.pl</button></div>`;
   for (const b of B.list){
@@ -1524,13 +1558,16 @@ function vBonds(){
       ${Object.entries(CPI_PL).sort().reverse().map(([k, [v, n]]) => `<br>${esc(ymName(k))}: ${pct(v)}${n ? ' (' + esc(n) + ')' : ''}`).join('')}</small>
     ${real ? `<div style="margin-top:10px;font-size:13px">Realnie (po odjęciu ostatniej inflacji ${pct(Object.entries(CPI_PL).sort().pop()[1][0])}): TOS ${pct(real.rate - Object.entries(CPI_PL).sort().pop()[1][0])} rocznie przed podatkiem.</div>` : ''}
   </div>
-  ${errs.MF && !B.live ? `<p><small style="color:var(--mut)">Strona MF: ${esc(errs.MF)} – pokazuję ofertę wbudowaną.</small></p>` : ''}
+  ${(() => { const N = bondNext(); return `<div class="card"><b>Kiedy apka sprawdza</b><div style="font-size:13px;margin-top:4px">
+    Oferta MF zmienia się raz w miesiącu: następne sprawdzenie ${esc(N.mf)}.<br>Stopa NBP zmienia się tylko po decyzji RPP: następne sprawdzenie ${esc(N.nbp)}.<br>
+    Inflacja: szybki szacunek GUS ostatniego dnia miesiąca, odczyt finalny ok. 15.: wpisywana w kodzie.</div>
+    ${errs.MF ? `<div style="color:var(--bad);font-size:12px;margin-top:4px">Strona MF: ${esc(errs.MF)}${B.live ? '' : ' – pokazuję ofertę wbudowaną'}.</div>` : ''}</div>`; })()}
   <p style="text-align:center"><small>„≈” = stawka, jaką dostałby okres odsetkowy zaczynający się teraz. Odsetki obciąża podatek Belki 19% (poza IKE/IKZE).<br>Dane informacyjne, nie stanowią porady inwestycyjnej.</small></p>`;
   $('#view').innerHTML = h;
   $('#oblFam').onclick = () => { S.set.oblFam = !fam; save(); render(); };
   $('#oblWww').onclick = () => Native.openUrl('https://www.obligacjeskarbowe.pl/oferta-obligacji/');
   $('#view').querySelectorAll('[data-bond]').forEach(el => el.onclick = ev => { ev.stopPropagation(); openBond(el.dataset.bond); });
-  if (Date.now() - C.t > 6 * HOUR) syncBonds(false);
+  syncBonds(false);
 }
 function openBond(k){
   const B = bondState(), b = B.list.find(x => x.k === k); if (!b) return;
@@ -1674,7 +1711,7 @@ function startWidget(){
 // Android: dodatkowo zadanie w tle (JobScheduler) działa przy zamkniętej apce. Windows: gdy program jest uruchomiony (także zminimalizowany).
 const stale = () => Date.now() - S.set.lastSync > (S.set.syncEvery ? S.set.syncEvery * MIN : HOUR);
 window.onNativeResume = () => { if (stale()) syncAll(false, true); else render(); };
-if (!WIDGET) setInterval(() => { if (S.set.syncEvery && stale()) syncAll(false, true); else if (tab === 'up' && $('#sheet').style.display !== 'block') render(); syncAna(false); }, 60000);
+if (!WIDGET) setInterval(() => { if (S.set.syncEvery && stale()) syncAll(false, true); else if (tab === 'up' && $('#sheet').style.display !== 'block') render(); syncAna(false); syncBonds(false); }, 60000);
 
 // Windows: przypomnienia pokazywane też w oknie programu (gdyby toast systemowy był wyłączony)
 if (IS_WIN && !WIDGET) setInterval(() => fetch('/api/fired').then(r => r.json()).then(list => {
@@ -1686,7 +1723,7 @@ if (WIDGET){
 } else if (BG){
   // Uruchomione przez zadanie w tle na Androidzie: synchronizacja, przeplanowanie przypomnień, koniec.
   // Analiza rynku też w tle, żeby widget na telefonie miał świeży sentyment i trendy.
-  syncAll(false, true).catch(() => {}).then(() => syncAna(true)).catch(() => {}).then(() => { pushWidget(true); try{ Android.bgDone(); }catch(_){} });
+  syncAll(false, true).catch(() => {}).then(() => syncBonds(false)).catch(() => {}).then(() => syncAna(true)).catch(() => {}).then(() => { pushWidget(true); try{ Android.bgDone(); }catch(_){} });
 } else {
   render();
   reschedule();

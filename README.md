@@ -63,7 +63,7 @@ Zakładka **Obligacje**: oprocentowanie wszystkich detalicznych obligacji skarbo
 - „≈” – ile dostałby kolejny okres odsetkowy zaczynający się teraz (stopa referencyjna NBP + marża, inflacja CPI + marża),
 - po kliknięciu: opis i przykład na 10 000 zł brutto i po podatku Belki.
 
-Stopa referencyjna jest pobierana na żywo z NBP (`static.nbp.pl`), a oferta z obligacjeskarbowe.pl (kody serii mówią, którego miesiąca dotyczy). Jeśli strony nie da się odczytać, apka pokazuje ofertę wpisaną w kodzie (`BOND_OFFER`, `BONDS` w `ui/index.html`). Inflację (`CPI_PL`) trzeba dopisywać co miesiąc.
+Bez odpytywania na żywo, tylko w dni, w które dane się zmieniają: oferta MF (obligacjeskarbowe.pl) od 20. dnia miesiąca, aż pojawi się oferta na kolejny miesiąc (pokazywana z wyprzedzeniem i porównaniem), stopa NBP (`static.nbp.pl`) w dzień decyzji RPP po 16:00 i dzień po niej (bez znanych dat RPP raz w miesiącu). Jeśli strony nie da się odczytać, apka pokazuje ofertę wpisaną w kodzie (`BOND_OFFER`, `BONDS` w `ui/index.html`). Inflację (`CPI_PL`) trzeba dopisywać co miesiąc.
 
 ## Filtry i przypomnienia
 
