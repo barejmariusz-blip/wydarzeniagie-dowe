@@ -56,6 +56,15 @@ Zakładka **Analiza** (Windows, Android) i rozwijany dolny panel widgetu („▾
 
 Ceny z Yahoo Finance (z opóźnieniem, DAX jako indeks kasowy, bo Yahoo nie ma FDAX). Wszystkie trzy źródła są nieoficjalne i mogą się zmienić.
 
+## Obligacje
+
+Zakładka **Obligacje**: oprocentowanie wszystkich detalicznych obligacji skarbowych z bieżącej oferty MF (OTS, ROR, DOR, TOS, COI, EDO oraz rodzinne ROS i ROD, które można ukryć):
+- stawka na start, zasada w kolejnych okresach (marża ponad stopę NBP albo inflację), wypłata odsetek, opłata za wcześniejszy wykup, kod serii,
+- „≈” – ile dostałby kolejny okres odsetkowy zaczynający się teraz (stopa referencyjna NBP + marża, inflacja CPI + marża),
+- po kliknięciu: opis i przykład na 10 000 zł brutto i po podatku Belki.
+
+Stopa referencyjna jest pobierana na żywo z NBP (`static.nbp.pl`), a oferta z obligacjeskarbowe.pl (kody serii mówią, którego miesiąca dotyczy). Jeśli strony nie da się odczytać, apka pokazuje ofertę wpisaną w kodzie (`BOND_OFFER`, `BONDS` w `ui/index.html`). Inflację (`CPI_PL`) trzeba dopisywać co miesiąc.
+
 ## Filtry i przypomnienia
 
 - Filtry: rynki, kategorie, minimalny wpływ, waluty, wystąpienia bankierów, ukrywanie po słowach w tytule i ukrywanie pojedynczych wydarzeń. Przycisk **● High** w nagłówku szybko zawęża wszystko do wysokiego wpływu.
