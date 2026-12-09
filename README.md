@@ -62,6 +62,7 @@ Zakładka **Obligacje**: oprocentowanie wszystkich detalicznych obligacji skarbo
 - stawka na start, zasada w kolejnych okresach (marża ponad stopę NBP albo inflację), wypłata odsetek, opłata za wcześniejszy wykup, kod serii,
 - „≈” – ile dostałby kolejny okres odsetkowy zaczynający się teraz (stopa referencyjna NBP + marża, inflacja CPI + marża),
 - po kliknięciu: opis i przykład na 10 000 zł brutto i po podatku Belki.
+- kalkulator „Ile zarobisz po latach”: kwota, horyzont 1–12 lat, założona inflacja i stopa NBP, IKE/IKZE; dla każdej serii wartość końcowa netto, średni % rocznie i realnie ponad inflację (z rolowaniem serii, podatkiem i opłatą za wcześniejszy wykup).
 
 Dane są oficjalne (MF, NBP, GUS), ale apka bierze je z dowolnej strony, która je publikuje, i tylko w dni, w które się zmieniają:
 - oferta MF: edolabs.pl, a gdy się nie uda, obligacjeskarbowe.pl; od 20. dnia miesiąca, aż pojawi się oferta na kolejny miesiąc (pokazywana z wyprzedzeniem i porównaniem),

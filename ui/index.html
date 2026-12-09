@@ -1577,6 +1577,7 @@ function vBonds(){
         <span>Odsetki: ${esc(b.pay)}</span><span>Wcześniejszy wykup: ${esc(b.fee)}</span></div></div>`;
   }
   const real = B.list.filter(b => b.k === 'TOS')[0];
+  h += calcCard();
   h += `<div class="day" style="margin-top:16px"><span>Od czego zależą kolejne okresy</span></div>
   <div class="card">
     <div class="row"><span style="flex:1">Stopa referencyjna NBP</span><b style="font-size:18px">${pct(B.ref.v)}</b></div>
@@ -1596,9 +1597,81 @@ function vBonds(){
   $('#view').innerHTML = h;
   $('#oblFam').onclick = () => { S.set.oblFam = !fam; save(); render(); };
   $('#oblWww').onclick = () => Native.openUrl('https://www.obligacjeskarbowe.pl/oferta-obligacji/');
+  bindCalc();
   $('#view').querySelectorAll('[data-bond]').forEach(el => el.onclick = ev => { ev.stopPropagation(); openBond(el.dataset.bond); });
   syncBonds(false);
 }
+/* ===== Kalkulator: ile realnie da każda seria po N latach (z rolowaniem, podatkiem i opłatą za wcześniejszy wykup) ===== */
+const BOND_FEE = {OTS:0, ROR:0.5, DOR:0.7, TOS:1, COI:2, EDO:3, ROS:2, ROD:3};
+// Założenia: po zapadnięciu kupujesz kolejną serię na tych samych warunkach co dziś; odsetki wypłacane (ROR, DOR, COI)
+// nie są reinwestowane; gdy horyzont kończy się w trakcie serii, jest wcześniejszy wykup z opłatą.
+function simBond(b, P, years, infl, ref, ike){
+  const tax = ike ? 0 : 0.19, M = Math.round(years * 12), later = b.type === 'ref' ? ref + b.margin : b.type === 'cpi' ? Math.max(0, infl) + b.margin : b.rate;
+  const fee = BOND_FEE[b.k] || 0, payout = ['ROR', 'DOR', 'COI'].includes(b.k);
+  let val = Math.floor(P / 100) * 100, cash = P - val, done = 0;
+  while (done < M){
+    const T = b.m, seg = Math.min(T, M - done), early = seg < T, units = val / 100;
+    let acc = 0;   // odsetki naliczone w tej serii (kapitalizowane albo jeszcze niewypłacone)
+    if (b.k === 'OTS'){ acc = early ? 0 : val * b.rate / 100 * T / 12; }
+    else if (b.type === 'ref'){
+      for (let m = 0; m < seg; m++){ const g = val * (m === 0 ? b.rate : later) / 100 / 12; cash += g * (1 - tax); }   // co miesiąc na konto
+      if (early) cash -= units * fee;
+    } else if (payout){   // COI: odsetki po każdym pełnym roku na konto
+      for (let y = 0; y * 12 < seg; y++){ const mo = Math.min(12, seg - y * 12), g = val * (y === 0 ? b.rate : later) / 100 * mo / 12;
+        if (mo === 12) cash += g * (1 - tax); else acc += g; }
+      if (early) acc -= units * fee;   // opłata za wykup potrącana z odsetek bieżącego roku (może zejść pod zero)
+      cash += acc > 0 ? acc * (1 - tax) : acc; acc = 0;
+    } else {   // TOS, EDO, ROS, ROD: kapitalizacja roczna, podatek przy wykupie, opłata max do wysokości odsetek
+      let v = val;
+      for (let y = 0; y * 12 < seg; y++){ const mo = Math.min(12, seg - y * 12), r = (b.type === 'fixed' || y === 0 ? b.rate : later) / 100;
+        v *= mo === 12 ? 1 + r : 1 + r * mo / 12; }
+      acc = v - val; if (early) acc -= Math.min(acc, units * fee);
+    }
+    if (acc) val += acc > 0 ? acc * (1 - tax) : acc;
+    done += seg;
+  }
+  const end = val + cash, tot = end / P - 1, yr = Math.pow(end / P, 1 / years) - 1, real = (1 + yr) / (1 + Math.max(-0.99, infl / 100)) - 1;
+  return {end, gain:end - P, tot, yr, real, later};
+}
+function calcCfg(){
+  const B = bondState(), c = S.set.oblCalc || {};
+  return {P:c.P || 10000, years:c.years || 10, infl:c.infl != null ? c.infl : B.cpi.v, ref:c.ref != null ? c.ref : B.ref.v, ike:!!c.ike, B};
+}
+function calcHtml(){
+  const c = calcCfg(), fam = S.set.oblFam !== false;
+  const rows = c.B.list.filter(b => b.rate != null && (fam || !b.fam)).map(b => ({b, r:simBond(b, c.P, c.years, c.infl, c.ref, c.ike)})).sort((a, b) => b.r.end - a.r.end);
+  const zl = v => fmtNum(Math.round(v), 0).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' zł';
+  return rows.map(({b, r}, i) => `<div class="row" style="flex-wrap:nowrap;padding:8px 0;border-top:1px solid var(--line)">
+      <div style="flex:1;min-width:0"><b>${b.k}</b>${i === 0 ? ' <span class="tag" style="color:var(--ok)">najlepsza</span>' : ''}
+        <div style="font-size:12px;color:var(--mut)">${zl(r.end)} · zysk ${zl(r.gain)} (${r.tot >= 0 ? '+' : ''}${fmtNum(r.tot * 100, 1)}%)</div></div>
+      <div style="text-align:right"><b style="font-size:18px">${fmtNum(r.yr * 100, 2)}%</b><div style="font-size:12px;color:${r.real >= 0 ? 'var(--ok)' : 'var(--bad)'}">realnie ${r.real >= 0 ? '+' : ''}${fmtNum(r.real * 100, 2)}%</div></div></div>`).join('')
+    + `<small style="display:block;margin-top:8px">„%” = średnio rocznie netto${c.ike ? ' (IKE/IKZE, bez podatku)' : ' po podatku 19%'}; „realnie” = ponad założoną inflację.
+      Po zapadnięciu kupujesz kolejną serię na dzisiejszych warunkach; odsetki ROR/DOR/COI nie są reinwestowane; gdy horyzont kończy się przed terminem serii, liczona jest opłata za wcześniejszy wykup.
+      To symulacja przy stałej inflacji i stopie NBP, nie prognoza.</small>`;
+}
+function calcCard(){
+  const c = calcCfg(), inp = (id, v, step, min, max) => `<input id="${id}" type="number" inputmode="decimal" value="${v}" step="${step}" min="${min}" max="${max}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--tx);font-size:15px">`;
+  return `<div class="day" style="margin-top:16px"><span>Ile zarobisz po latach</span></div>
+  <div class="card">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 10px;align-items:end">
+      <label>Kwota (zł)${inp('cP', c.P, 100, 100, 1e8)}</label>
+      <label>Lata: <b id="cYv" style="color:var(--tx)">${c.years}</b><input id="cY" type="range" min="1" max="12" step="1" value="${c.years}" style="width:100%;margin:10px 0 8px"></label>
+      <label>Inflacja rocznie (%)${inp('cI', c.infl, 0.1, -5, 30)}</label>
+      <label>Stopa NBP (%)${inp('cR', c.ref, 0.25, 0, 30)}</label>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:12px;font-size:14px"><input id="cK" type="checkbox" style="width:20px;height:20px;margin:0" ${c.ike ? 'checked' : ''}><span onclick="$('#cK').click()">Na IKE / IKZE (bez podatku Belki)</span></div>
+    <div id="calcOut" style="margin-top:8px">${calcHtml()}</div>
+  </div>`;
+}
+function bindCalc(){
+  const upd = () => {
+    const n = id => { const v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) ? v : null; };
+    S.set.oblCalc = {P:Math.max(100, n('#cP') || 10000), years:+$('#cY').value, infl:n('#cI'), ref:n('#cR'), ike:$('#cK').checked};
+    $('#cYv').textContent = $('#cY').value; save(); $('#calcOut').innerHTML = calcHtml();
+  };
+  ['#cP', '#cI', '#cR'].forEach(id => $(id).oninput = upd); $('#cY').oninput = upd; $('#cK').onchange = upd;
+}
+
 function openBond(k){
   const B = bondState(), b = B.list.find(x => x.k === k); if (!b) return;
   const P = 10000, r = b.rate || 0;
